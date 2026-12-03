@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using TitleFlow.Api.Application.Abstractions;
 using TitleFlow.Api.Contracts.Titles;
@@ -10,7 +11,8 @@ public sealed class TitleRepository(AppDbContext db) : ITitleRepository
 {
     public async Task<(IReadOnlyList<TitleRecord> Items, int Total)> SearchAsync(TitleFilter filter, CancellationToken ct)
     {
-        var query = ApplyNonIdFilters(db.Titles.AsNoTracking(), filter);
+        var query = ApplyNonIdFilters(db.Titles.AsNoTracking()
+            .Where(x => x.Status == null || x.Status != "Rejected"), filter);
         if (filter.Id.HasValue)
         {
             if (filter.Id.Value <= 0) return ([], 0);
@@ -31,25 +33,85 @@ public sealed class TitleRepository(AppDbContext db) : ITitleRepository
     public Task<int> DeleteAsync(IReadOnlyCollection<int> ids, CancellationToken ct) =>
         db.Titles.Where(x => ids.Contains(x.Id)).ExecuteDeleteAsync(ct);
     public async Task<IReadOnlyList<TitleRecord>> GetForExportAsync(TitleFilter filter, CancellationToken ct) =>
-        await ApplyExportFilters(db.Titles.AsNoTracking(), filter).OrderByDescending(x => x.Id).ToListAsync(ct);
-    public async Task<IReadOnlyList<TitleRecord>> GetRecentAsync(int count, CancellationToken ct) => await db.Titles.AsNoTracking().OrderByDescending(x => x.Id).Take(count).ToListAsync(ct);
+        await ApplyExportFilters(db.Titles.AsNoTracking().Where(x => x.Status == null || x.Status != "Rejected"), filter)
+            .OrderByDescending(x => x.Id).ToListAsync(ct);
+    public async Task<IReadOnlyList<TitleRecord>> GetRecentAsync(int count, CancellationToken ct) =>
+        await db.Titles.AsNoTracking().Where(x => x.Status == null || x.Status != "Rejected")
+            .OrderByDescending(x => x.Id).Take(count).ToListAsync(ct);
     public async Task<DashboardCounts> GetDashboardCountsAsync(DateOnly monthStart, CancellationToken ct) =>
-        await db.Titles.AsNoTracking().GroupBy(_ => 1).Select(group => new DashboardCounts(
+        await db.Titles.AsNoTracking().Where(x => x.Status == null || x.Status != "Rejected")
+            .GroupBy(_ => 1).Select(group => new DashboardCounts(
             group.Count(),
             group.Count(x => x.Status == "Clean"),
             group.Count(x => x.Status == "Blocked"),
             group.Count(x => x.CreatedOn >= monthStart))).SingleOrDefaultAsync(ct) ?? new(0, 0, 0, 0);
     public Task<TitleRecord?> FindByReferenceTitleAsync(string value, int? excludingId, CancellationToken ct) =>
-        db.Titles.AsNoTracking().FirstOrDefaultAsync(x => x.ReferenceTitle == value && (!excludingId.HasValue || x.Id != excludingId), ct);
+        db.Titles.AsNoTracking().FirstOrDefaultAsync(x =>
+            (x.Status == null || x.Status != "Rejected") && x.ReferenceTitle == value &&
+            (!excludingId.HasValue || x.Id != excludingId), ct);
     public async Task<IReadOnlyList<ExistingTitle>> GetExistingTitlesAsync(CancellationToken ct) =>
-        await db.Titles.AsNoTracking().Select(x => new ExistingTitle(
-            x.Id, x.RowNumber, x.ReferenceTitle ?? "", x.InvoiceNumber ?? "", x.CodeReference ?? "", x.TitleYear ?? "")).ToListAsync(ct);
+        await db.Titles.AsNoTracking().Where(x => x.Status == null || x.Status != "Rejected")
+            .OrderBy(x => x.Id).Select(x => new ExistingTitle(
+                x.Id, x.RowNumber, x.ReferenceTitle ?? "", x.InvoiceNumber ?? "",
+                x.CodeReference ?? "", x.TitleYear ?? "")).ToListAsync(ct);
+    public async Task<(IReadOnlyList<TitleRecord> Items, int Total)> SearchMultipleInvoiceTitlesAsync(
+        TitleFilter filter, CancellationToken ct)
+    {
+        var query = db.Titles.AsNoTracking().Where(x =>
+            x.Status == "PendingApproval" || x.Status == "Rejected" || x.ReviewDecision != null);
+        if (filter.Id.HasValue) query = query.Where(x => x.Id == filter.Id.Value);
+        if (!string.IsNullOrWhiteSpace(filter.CodeReference))
+            query = query.Where(x => x.CodeReference != null && x.CodeReference.Contains(filter.CodeReference));
+        if (!string.IsNullOrWhiteSpace(filter.InvoiceNumber))
+            query = query.Where(x => x.InvoiceNumber != null && x.InvoiceNumber.Contains(filter.InvoiceNumber));
+        if (!string.IsNullOrWhiteSpace(filter.Title))
+            query = query.Where(x => x.Title != null && x.Title.Contains(filter.Title));
+        if (!string.IsNullOrWhiteSpace(filter.TitleYear))
+            query = query.Where(x => x.TitleYear != null && x.TitleYear.Contains(filter.TitleYear));
+        if (!string.IsNullOrWhiteSpace(filter.Status))
+            query = query.Where(x => x.Status == filter.Status || x.ReviewDecision == filter.Status);
+
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderByDescending(x => x.Id)
+            .Skip((filter.Page - 1) * filter.PageSize).Take(filter.PageSize).ToListAsync(ct);
+        return (items, total);
+    }
+    public async Task<int> ReviewPendingInvoicesAsync(
+        IReadOnlyCollection<int> ids, string status, string decision, string reviewedBy,
+        DateTimeOffset reviewedOn, CancellationToken ct)
+    {
+        var strategy = db.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var records = await db.Titles
+                .Where(x => ids.Contains(x.Id) && x.Status == "PendingApproval")
+                .ToListAsync(ct);
+            if (records.Count != ids.Count)
+            {
+                await transaction.RollbackAsync(ct);
+                return 0;
+            }
+
+            foreach (var record in records)
+            {
+                record.Status = status;
+                record.ReviewDecision = decision;
+                record.ReviewedBy = reviewedBy;
+                record.ReviewedOn = reviewedOn;
+            }
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return records.Count;
+        });
+    }
     public async Task<DropdownData> GetDropdownsAsync(string? search, int limit, CancellationToken ct)
     {
-        var codes = db.Titles.AsNoTracking().Where(x => x.CodeReference != null).Select(x => x.CodeReference!);
-        var invoices = db.Titles.AsNoTracking().Where(x => x.InvoiceNumber != null).Select(x => x.InvoiceNumber!);
-        var titles = db.Titles.AsNoTracking().Where(x => x.Title != null).Select(x => x.Title!);
-        var years = db.Titles.AsNoTracking().Where(x => x.TitleYear != null).Select(x => x.TitleYear!);
+        var visibleTitles = db.Titles.AsNoTracking().Where(x => x.Status == null || x.Status != "Rejected");
+        var codes = visibleTitles.Where(x => x.CodeReference != null).Select(x => x.CodeReference!);
+        var invoices = visibleTitles.Where(x => x.InvoiceNumber != null).Select(x => x.InvoiceNumber!);
+        var titles = visibleTitles.Where(x => x.Title != null).Select(x => x.Title!);
+        var years = visibleTitles.Where(x => x.TitleYear != null).Select(x => x.TitleYear!);
         if (!string.IsNullOrWhiteSpace(search))
         {
             codes = codes.Where(x => x.StartsWith(search));

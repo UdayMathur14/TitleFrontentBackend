@@ -15,6 +15,7 @@ public sealed class PublicationTitleService(
     private const int MaximumBulkDeleteIds = 1_000;
     private const string ImportCachePrefix = "publication-title-import:";
     private const string ModifiedImportCachePrefix = "publication-title-modified-import:";
+    private const string WithdrawnImportCachePrefix = "publication-title-withdrawn-import:";
 
     public Task<PublicationPagedResult<PublicationTitleResponse>> SearchAsync(
         PublicationTitleFilter filter, bool modifiedOnly, CancellationToken ct)
@@ -65,7 +66,7 @@ public sealed class PublicationTitleService(
             var counts = await repository.GetDashboardCountsAsync(new DateOnly(today.Year, today.Month, 1), ct);
             var recent = await repository.GetRecentAsync(5, ct);
             return new PublicationDashboardResponse(counts.Total, counts.Clean, counts.Modified,
-                counts.ThisMonth, recent.Select(Map).ToList());
+                counts.Withdrawn, counts.ThisMonth, recent.Select(Map).ToList());
         });
 
     public Task<PublicationOverviewResponse> GetOverviewAsync(CancellationToken ct) =>
@@ -84,6 +85,7 @@ public sealed class PublicationTitleService(
                 counts.TotalTitles,
                 counts.CleanTitles,
                 counts.ModifiedTitles,
+                counts.WithdrawnTitles,
                 Math.Max(0, counts.TotalTitles - counts.ModifiedTitles),
                 counts.UploadedThisMonth,
                 counts.UniqueLotNumbers,
@@ -362,6 +364,128 @@ public sealed class PublicationTitleService(
         return tracked.Count;
     }
 
+    public async Task<WithdrawnPublicationImportPreview> PreviewWithdrawnImportAsync(
+        IFormFile file, CancellationToken ct)
+    {
+        ValidateWorkbook(file);
+        using var workbook = OpenWorkbook(file);
+        var sheet = workbook.Worksheets.FirstOrDefault()
+            ?? throw new ArgumentException("The workbook does not contain a worksheet.");
+        var lastRow = sheet.LastRowUsed()?.RowNumber() ?? 1;
+        if (lastRow - 1 > MaximumImportRows)
+            throw new ArgumentException($"A maximum of {MaximumImportRows:N0} rows can be previewed at once.");
+
+        var existing = await GetExistingForPreviewAsync(ct);
+        var lookup = existing
+            .Where(x => !string.Equals(x.Status, "Withdrawn", StringComparison.OrdinalIgnoreCase))
+            .Where(x => string.IsNullOrWhiteSpace(x.UpdatedTitle))
+            .Where(x => !string.IsNullOrWhiteSpace(x.PaperId) &&
+                !string.IsNullOrWhiteSpace(OriginalReferenceTitle(x)))
+            .GroupBy(x => WithdrawalKey(x.PaperId, OriginalReferenceTitle(x)),
+                StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToList(),
+                StringComparer.OrdinalIgnoreCase);
+
+        var rows = new List<WithdrawnPublicationImportRow>();
+        var matchedIds = new HashSet<int>();
+        var totalRows = 0;
+        var ignoredRows = 0;
+
+        for (var rowNumber = 2; rowNumber <= lastRow; rowNumber++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var paperId = sheet.Cell(rowNumber, 1).GetString().Trim();
+            var title = sheet.Cell(rowNumber, 2).GetString().Trim();
+            if (string.IsNullOrWhiteSpace(paperId) && string.IsNullOrWhiteSpace(title)) continue;
+
+            totalRows++;
+            if (string.IsNullOrWhiteSpace(paperId) || string.IsNullOrWhiteSpace(title) ||
+                !lookup.TryGetValue(WithdrawalKey(paperId, PublicationTitleRules.Normalize(title)),
+                    out var matches))
+            {
+                ignoredRows++;
+                continue;
+            }
+
+            var added = false;
+            foreach (var match in matches)
+            {
+                if (!matchedIds.Add(match.Id)) continue;
+                rows.Add(new WithdrawnPublicationImportRow(
+                    rowNumber,
+                    match.Id,
+                    match.PaperId,
+                    title,
+                    match.Title,
+                    match.LotNumber,
+                    match.CodeReference,
+                    match.TitleYear));
+                added = true;
+            }
+
+            if (!added) ignoredRows++;
+        }
+
+        var token = Guid.NewGuid().ToString("N");
+        memoryCache.Set(WithdrawnImportCachePrefix + token, rows, TimeSpan.FromMinutes(30));
+        return new WithdrawnPublicationImportPreview(file.FileName, totalRows, rows.Count,
+            ignoredRows, rows, token);
+    }
+
+    public async Task<int> CommitWithdrawnImportAsync(
+        CommitWithdrawnPublicationImportRequest request, CancellationToken ct)
+    {
+        ValidateToken(request.ImportToken);
+        if (string.IsNullOrWhiteSpace(request.WithdrawnBy))
+            throw new ArgumentException("Withdrawn by is required.");
+        var withdrawnBy = request.WithdrawnBy.Trim();
+        if (withdrawnBy.Length > 240)
+            throw new ArgumentException("Withdrawn by cannot exceed 240 characters.");
+
+        if (!memoryCache.TryGetValue<List<WithdrawnPublicationImportRow>>(
+                WithdrawnImportCachePrefix + request.ImportToken, out var rows) || rows is null)
+            throw new KeyNotFoundException("Withdrawn publication preview expired or does not exist.");
+
+        if (rows.Count == 0)
+        {
+            memoryCache.Remove(WithdrawnImportCachePrefix + request.ImportToken);
+            return 0;
+        }
+
+        var ids = rows.Select(x => x.TargetId).Distinct().ToArray();
+        var tracked = await repository.GetTrackedAsync(ids, ct);
+        if (tracked.Count != ids.Length)
+            throw new PublicationTitleConflictException(
+                "One or more matched publication records no longer exist. Preview the file again.");
+
+        var previewById = rows.ToDictionary(x => x.TargetId);
+        var changed = tracked.Count(record =>
+        {
+            var preview = previewById[record.Id];
+            return string.Equals(record.Status, "Withdrawn", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(record.PaperId?.Trim(), preview.PaperId.Trim(),
+                    StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(OriginalReferenceTitle(record),
+                    PublicationTitleRules.Normalize(preview.UploadedTitle),
+                    StringComparison.OrdinalIgnoreCase);
+        });
+        if (changed > 0)
+            throw new PublicationTitleConflictException(
+                $"{changed} matched record(s) changed after preview. Preview the file again before withdrawing.");
+
+        var withdrawnOn = DateTimeOffset.UtcNow;
+        foreach (var record in tracked)
+        {
+            record.Status = "Withdrawn";
+            record.WithdrawnBy = withdrawnBy;
+            record.WithdrawnOn = withdrawnOn;
+        }
+        await repository.SaveChangesAsync(ct);
+        memoryCache.Remove(WithdrawnImportCachePrefix + request.ImportToken);
+        publicationCache.Invalidate();
+        return tracked.Count;
+    }
+
     public Task<byte[]> CreateTemplateAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -401,6 +525,25 @@ public sealed class PublicationTitleService(
             sheet.Cell(2, 3).Value = "Updated Sample Title";
             StyleExampleRow(sheet, headers.Length);
             SetWidths(sheet, 22, 22, 35);
+            return Save(workbook);
+        });
+        return Task.FromResult(bytes!);
+    }
+
+    public Task<byte[]> CreateWithdrawnTemplateAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var bytes = memoryCache.GetOrCreate("publication-title-withdrawn-template", entry =>
+        {
+            entry.Priority = CacheItemPriority.NeverRemove;
+            using var workbook = new XLWorkbook();
+            var sheet = workbook.Worksheets.Add("WithdrawnTitles");
+            var headers = new[] { "Paper Id (Required)", "Title (Required)" };
+            WriteTemplateHeader(sheet, headers);
+            sheet.Cell(2, 1).Value = "P1234";
+            sheet.Cell(2, 2).Value = "Sample Title";
+            StyleExampleRow(sheet, headers.Length);
+            SetWidths(sheet, 24, 55);
             return Save(workbook);
         });
         return Task.FromResult(bytes!);
@@ -468,8 +611,21 @@ public sealed class PublicationTitleService(
             ? value.UpdatedReferenceTitle
             : value.ReferenceTitle);
 
+    private static string OriginalReferenceTitle(ExistingPublicationTitle value) =>
+        PublicationTitleRules.Normalize(!string.IsNullOrWhiteSpace(value.ReferenceTitle)
+            ? value.ReferenceTitle
+            : value.Title);
+
+    private static string OriginalReferenceTitle(PublicationTitleRecord value) =>
+        PublicationTitleRules.Normalize(!string.IsNullOrWhiteSpace(value.ReferenceTitle)
+            ? value.ReferenceTitle
+            : value.Title);
+
     private static string EffectiveDisplayTitle(ExistingPublicationTitle value) =>
         !string.IsNullOrWhiteSpace(value.UpdatedTitle) ? value.UpdatedTitle : value.Title;
+
+    private static string WithdrawalKey(string? paperId, string normalizedTitle) =>
+        $"{paperId?.Trim()}\u001F{normalizedTitle}";
 
     private static PublicationImportRow Invalid(int row, string lot, string paper, string code,
         string title, string year, string message) =>
@@ -547,5 +703,5 @@ public sealed class PublicationTitleService(
         value.Id, value.RowNumber, value.InvoiceNumber ?? "", value.PaperId ?? "",
         value.CodeReference ?? "", value.Title ?? "", value.TitleYear ?? "", value.Status ?? "",
         value.ReferenceTitle ?? "", value.CreatedBy ?? "", value.CreatedOn, value.UpdatedTitle,
-        value.UpdatedReferenceTitle, value.UpdatedTitleBy);
+        value.UpdatedReferenceTitle, value.UpdatedTitleBy, value.WithdrawnBy, value.WithdrawnOn);
 }

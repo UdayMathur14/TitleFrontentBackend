@@ -32,7 +32,7 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
         await db.PublicationTitles.AsNoTracking().Select(x => new ExistingPublicationTitle(
             x.Id, x.RowNumber, x.InvoiceNumber ?? "", x.PaperId ?? "", x.CodeReference ?? "",
             x.Title ?? "", x.ReferenceTitle ?? "", x.TitleYear ?? "", x.UpdatedTitle,
-            x.UpdatedReferenceTitle)).ToListAsync(ct);
+            x.UpdatedReferenceTitle, x.Status ?? "")).ToListAsync(ct);
 
     public async Task<IReadOnlyList<PublicationTitleRecord>> GetForExportAsync(
         PublicationTitleFilter filter, bool modifiedOnly, CancellationToken ct) =>
@@ -42,7 +42,7 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
     public async Task<IReadOnlyList<PublicationTitleRecord>> GetRecentAsync(int count, CancellationToken ct) =>
         await db.PublicationTitles.AsNoTracking().OrderByDescending(x => x.Id).Take(count).ToListAsync(ct);
 
-    public async Task<(int Total, int Clean, int Modified, int ThisMonth)> GetDashboardCountsAsync(
+    public async Task<(int Total, int Clean, int Modified, int Withdrawn, int ThisMonth)> GetDashboardCountsAsync(
         DateOnly monthStart, CancellationToken ct)
     {
         var counts = await db.PublicationTitles.AsNoTracking().GroupBy(_ => 1).Select(group => new
@@ -50,9 +50,12 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
             Total = group.Count(),
             Clean = group.Count(x => x.Status == "Clean"),
             Modified = group.Count(x => x.UpdatedTitle != null),
+            Withdrawn = group.Count(x => x.Status == "Withdrawn"),
             ThisMonth = group.Count(x => x.CreatedOn >= monthStart)
         }).SingleOrDefaultAsync(ct);
-        return counts is null ? (0, 0, 0, 0) : (counts.Total, counts.Clean, counts.Modified, counts.ThisMonth);
+        return counts is null
+            ? (0, 0, 0, 0, 0)
+            : (counts.Total, counts.Clean, counts.Modified, counts.Withdrawn, counts.ThisMonth);
     }
 
     public async Task<PublicationOverviewCounts> GetOverviewCountsAsync(
@@ -63,6 +66,7 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
                 group.Count(),
                 group.Count(x => x.Status == "Clean"),
                 group.Count(x => x.UpdatedTitle != null),
+                group.Count(x => x.Status == "Withdrawn"),
                 group.Count(x => x.CreatedOn >= monthStart),
                 group.Where(x => x.InvoiceNumber != null && x.InvoiceNumber != "")
                     .Select(x => x.InvoiceNumber).Distinct().Count(),
@@ -74,7 +78,7 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
                     .Select(x => x.TitleYear).Distinct().Count()))
             .SingleOrDefaultAsync(ct);
 
-        return counts ?? new PublicationOverviewCounts(0, 0, 0, 0, 0, 0, 0, 0);
+        return counts ?? new PublicationOverviewCounts(0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
     public async Task<IReadOnlyList<PublicationYearOverview>> GetYearOverviewAsync(
@@ -121,6 +125,8 @@ public sealed class PublicationTitleRepository(AppDbContext db) : IPublicationTi
         PublicationTitleFilter filter, bool modifiedOnly)
     {
         if (modifiedOnly) query = query.Where(x => x.UpdatedTitle != null);
+        if (string.IsNullOrWhiteSpace(filter.Status))
+            query = query.Where(x => x.Status == null || x.Status != "Withdrawn");
         if (filter.Id.HasValue) query = query.Where(x => x.Id == filter.Id.Value);
         if (!string.IsNullOrWhiteSpace(filter.CodeReference)) query = query.Where(x =>
             x.CodeReference != null && x.CodeReference.Contains(filter.CodeReference));

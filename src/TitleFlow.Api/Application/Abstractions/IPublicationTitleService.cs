@@ -15,7 +15,10 @@ public interface IPublicationTitleService
     Task<int> CommitImportAsync(CommitPublicationImportRequest request, CancellationToken ct);
     Task<ModifiedPublicationImportPreview> PreviewModifiedImportAsync(IFormFile file, CancellationToken ct);
     Task<int> CommitModifiedImportAsync(CommitModifiedPublicationImportRequest request, CancellationToken ct);
+    Task<WithdrawnPublicationImportPreview> PreviewWithdrawnImportAsync(IFormFile file, CancellationToken ct);
+    Task<int> CommitWithdrawnImportAsync(CommitWithdrawnPublicationImportRequest request, CancellationToken ct);
     Task<byte[]> CreateTemplateAsync(CancellationToken ct);
     Task<byte[]> CreateModifiedTemplateAsync(CancellationToken ct);
+    Task<byte[]> CreateWithdrawnTemplateAsync(CancellationToken ct);
     Task<byte[]> ExportAsync(PublicationTitleFilter filter, bool modifiedOnly, CancellationToken ct);
 }

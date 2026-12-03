@@ -13,6 +13,8 @@ public interface ITitleService
     Task<DashboardResponse> GetDashboardAsync(CancellationToken ct);
     Task<ImportPreview> PreviewImportAsync(IFormFile file, CancellationToken ct);
     Task<int> CommitImportAsync(string token, CancellationToken ct);
+    Task<PagedResult<MultipleInvoiceTitleResponse>> GetMultipleInvoiceTitlesAsync(TitleFilter filter, CancellationToken ct);
+    Task<ReviewTitleInvoicesResult> ReviewPendingInvoicesAsync(ReviewTitleInvoicesRequest request, CancellationToken ct);
     Task<byte[]> CreateTemplateAsync(CancellationToken ct);
     Task<byte[]> ExportAsync(TitleFilter filter, CancellationToken ct);
 }

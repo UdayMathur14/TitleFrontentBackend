@@ -20,4 +20,6 @@ public sealed class PublicationTitleRecord
     public string? UpdatedTitle { get; set; }
     public string? UpdatedReferenceTitle { get; set; }
     public string? UpdatedTitleBy { get; set; }
+    [Column("WITHDRAWN_BY")] public string? WithdrawnBy { get; set; }
+    [Column("WITHDRAWN_ON")] public DateTimeOffset? WithdrawnOn { get; set; }
 }

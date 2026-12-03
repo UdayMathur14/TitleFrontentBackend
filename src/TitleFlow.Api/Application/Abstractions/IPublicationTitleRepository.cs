@@ -13,7 +13,7 @@ public interface IPublicationTitleRepository
     Task<IReadOnlyList<PublicationTitleRecord>> GetForExportAsync(PublicationTitleFilter filter,
         bool modifiedOnly, CancellationToken ct);
     Task<IReadOnlyList<PublicationTitleRecord>> GetRecentAsync(int count, CancellationToken ct);
-    Task<(int Total, int Clean, int Modified, int ThisMonth)> GetDashboardCountsAsync(
+    Task<(int Total, int Clean, int Modified, int Withdrawn, int ThisMonth)> GetDashboardCountsAsync(
         DateOnly monthStart, CancellationToken ct);
     Task<PublicationOverviewCounts> GetOverviewCountsAsync(DateOnly monthStart, CancellationToken ct);
     Task<IReadOnlyList<PublicationYearOverview>> GetYearOverviewAsync(int limit, CancellationToken ct);

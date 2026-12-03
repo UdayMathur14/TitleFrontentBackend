@@ -23,6 +23,8 @@ BEGIN
         UpdatedTitle nvarchar(1200) NULL,
         UpdatedReferenceTitle varchar(700) NULL,
         UpdatedTitleBy nvarchar(240) NULL,
+        WITHDRAWN_BY nvarchar(240) NULL,
+        WITHDRAWN_ON datetimeoffset(0) NULL,
         CONSTRAINT PK_TBL_TITLE_PUBLICATIONS PRIMARY KEY CLUSTERED (Id)
     );
 END;

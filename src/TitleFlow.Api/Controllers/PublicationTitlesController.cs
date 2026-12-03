@@ -68,6 +68,23 @@ public sealed class PublicationTitlesController(IPublicationTitleService service
         CommitModifiedPublicationImportRequest request, CancellationToken ct) =>
         Ok(new { updatedCount = await service.CommitModifiedImportAsync(request, ct) });
 
+    [HttpGet("withdrawn")]
+    public async Task<ActionResult<PublicationPagedResult<PublicationTitleResponse>>> Withdrawn(
+        [FromQuery] PublicationTitleFilter filter, CancellationToken ct) =>
+        Ok(await service.SearchAsync(filter with { Status = "Withdrawn" }, false, ct));
+
+    [HttpPost("withdrawn/import/preview")]
+    [RequestSizeLimit(50 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 50 * 1024 * 1024)]
+    public async Task<ActionResult<WithdrawnPublicationImportPreview>> PreviewWithdrawn(
+        IFormFile file, CancellationToken ct) =>
+        Ok(await service.PreviewWithdrawnImportAsync(file, ct));
+
+    [HttpPost("withdrawn/import/commit")]
+    public async Task<IActionResult> CommitWithdrawn(
+        CommitWithdrawnPublicationImportRequest request, CancellationToken ct) =>
+        Ok(new { withdrawnCount = await service.CommitWithdrawnImportAsync(request, ct) });
+
     [HttpGet("template")]
     public async Task<IActionResult> Template(CancellationToken ct) =>
         File(await service.CreateTemplateAsync(ct), ExcelContentType, "UploadPublisherTitle.xlsx");
@@ -76,6 +93,11 @@ public sealed class PublicationTitlesController(IPublicationTitleService service
     public async Task<IActionResult> ModifiedTemplate(CancellationToken ct) =>
         File(await service.CreateModifiedTemplateAsync(ct), ExcelContentType,
             "UploadModifiedPublisherTitle.xlsx");
+
+    [HttpGet("withdrawn/template")]
+    public async Task<IActionResult> WithdrawnTemplate(CancellationToken ct) =>
+        File(await service.CreateWithdrawnTemplateAsync(ct), ExcelContentType,
+            "UploadWithdrawnPublisherTitles.xlsx");
 
     [HttpGet("export")]
     public async Task<IActionResult> Export(

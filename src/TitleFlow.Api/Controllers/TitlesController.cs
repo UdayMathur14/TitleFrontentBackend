@@ -42,6 +42,12 @@ public sealed class TitlesController(ITitleService service) : ControllerBase
     public async Task<ActionResult<DropdownData>> Dropdowns([FromQuery] string? query = null, [FromQuery] int limit = 10_000, CancellationToken ct = default) =>
         Ok(await service.GetDropdownsAsync(query, limit, ct));
 
+    [HttpGet("multiple-invoices")]
+    [ProducesResponseType<PagedResult<MultipleInvoiceTitleResponse>>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResult<MultipleInvoiceTitleResponse>>> MultipleInvoices(
+        [FromQuery] TitleFilter filter, CancellationToken ct) =>
+        Ok(await service.GetMultipleInvoiceTitlesAsync(filter, ct));
+
     [HttpPost("import/preview")]
     [RequestSizeLimit(50 * 1024 * 1024)]
     [RequestFormLimits(MultipartBodyLengthLimit = 50 * 1024 * 1024)]
@@ -49,6 +55,14 @@ public sealed class TitlesController(ITitleService service) : ControllerBase
 
     [HttpPost("import/commit")]
     public async Task<IActionResult> Commit(CommitImportRequest request, CancellationToken ct) => Ok(new { savedCount = await service.CommitImportAsync(request.ImportToken, ct) });
+
+    [HttpPatch("multiple-invoices/review")]
+    [ProducesResponseType<ReviewTitleInvoicesResult>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<ReviewTitleInvoicesResult>> ReviewPendingInvoices(
+        ReviewTitleInvoicesRequest request, CancellationToken ct) =>
+        Ok(await service.ReviewPendingInvoicesAsync(request, ct));
 
     [HttpGet("template")]
     public async Task<IActionResult> Template(CancellationToken ct) => File(await service.CreateTemplateAsync(ct), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "UploadTitles.xlsx");

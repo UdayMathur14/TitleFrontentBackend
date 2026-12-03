@@ -13,6 +13,10 @@ public interface ITitleRepository
     Task<DashboardCounts> GetDashboardCountsAsync(DateOnly monthStart, CancellationToken ct);
     Task<TitleRecord?> FindByReferenceTitleAsync(string referenceTitle, int? excludingId, CancellationToken ct);
     Task<IReadOnlyList<ExistingTitle>> GetExistingTitlesAsync(CancellationToken ct);
+    Task<(IReadOnlyList<TitleRecord> Items, int Total)> SearchMultipleInvoiceTitlesAsync(
+        TitleFilter filter, CancellationToken ct);
+    Task<int> ReviewPendingInvoicesAsync(IReadOnlyCollection<int> ids, string status, string decision,
+        string reviewedBy, DateTimeOffset reviewedOn, CancellationToken ct);
     Task<DropdownData> GetDropdownsAsync(string? query, int limit, CancellationToken ct);
     Task AddAsync(TitleRecord title, CancellationToken ct);
     Task AddRangeAsync(IEnumerable<TitleRecord> titles, CancellationToken ct);

@@ -18,6 +18,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         title.Property(x => x.Title).HasMaxLength(1200);
         title.Property(x => x.CreatedBy).HasMaxLength(240);
         title.Property(x => x.Status).HasMaxLength(300);
+        title.Property(x => x.ReviewDecision).HasMaxLength(20).IsUnicode(false);
+        title.Property(x => x.ReviewedBy).HasMaxLength(240);
+        title.Property(x => x.ReviewedOn).HasColumnType("datetimeoffset(0)");
+        title.Property(x => x.MatchedTitleId);
+        title.Property(x => x.MatchedInvoiceNumber).HasMaxLength(250).IsUnicode(false);
         title.Property(x => x.ReferenceTitle).HasMaxLength(700).IsUnicode(false);
         title.Property(x => x.TitleYear).HasMaxLength(204).IsUnicode(false);
 
@@ -35,5 +40,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         publication.Property(x => x.UpdatedTitle).HasMaxLength(1200);
         publication.Property(x => x.UpdatedReferenceTitle).HasMaxLength(700).IsUnicode(false);
         publication.Property(x => x.UpdatedTitleBy).HasMaxLength(240);
+        publication.Property(x => x.WithdrawnBy).HasMaxLength(240);
+        publication.Property(x => x.WithdrawnOn).HasColumnType("datetimeoffset(0)");
     }
 }
